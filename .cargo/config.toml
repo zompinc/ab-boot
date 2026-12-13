@@ -1,0 +1,3 @@
+[build]
+# Tested on the PC: undo the repo default of building for the Pi.
+target = "host-tuple"

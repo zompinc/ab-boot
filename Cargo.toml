@@ -1,0 +1,32 @@
+[package]
+name = "sunxi-flash"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "The SPI flash layout sunxi-hal boots from: program slots, their format and the boot log"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zompinc/sunxi-hal"
+publish = false
+
+[dependencies]
+# The flash behind the traits the board's driver (sunxi_hal::spi_nor) and
+# the tests' in-memory flash both implement.
+embedded-storage = "0.3"
+# The digest that proves a slot whole before it boots.
+sha2             = { version = "0.11", default-features = false }
+
+[features]
+# Building slot images, for the PC tool (sunxi-run).
+alloc = []
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Shared by the bare-metal crate and the PC tool, and tested on the PC, so
+# it is a workspace of its own like tools/sunxi-run.
+[workspace]
