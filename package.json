@@ -1,5 +1,5 @@
 {
-  "name": "fw-slots",
+  "name": "ab-boot",
   "private": true,
   "scripts": {
     "prepare": "husky"

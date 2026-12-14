@@ -1,4 +1,4 @@
-# fw-slots
+# ab-boot
 
 Safe firmware updates for bare-metal boards: two program slots (A and B), a boot log saying which slot boots, SHA-256 over each slot, a new slot booted on trial until the program confirms it, and automatic fallback to the old slot when it never does.
 
@@ -44,7 +44,7 @@ The pre-commit hook (`pnpm install` sets it up) checks formatting with Prettier 
 Not on crates.io yet; depend on it by git or path:
 
 ```toml
-fw-slots = { git = "https://github.com/zompinc/fw-slots" }
+ab-boot = { git = "https://github.com/zompinc/ab-boot" }
 ```
 
 ## License

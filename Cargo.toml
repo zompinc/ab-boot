@@ -1,11 +1,11 @@
 [package]
-name = "fw-slots"
+name = "ab-boot"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A/B firmware slots for bare-metal boards: slot images with SHA-256, a boot log, trial boots and fallback"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/zompinc/fw-slots"
+repository = "https://github.com/zompinc/ab-boot"
 publish = false
 
 [dependencies]

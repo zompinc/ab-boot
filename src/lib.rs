@@ -32,7 +32,7 @@ use core::ops::Range;
 /// A HAL defines one as a constant and can check it at compile time:
 ///
 /// ```
-/// use fw_slots::{Layout, LogArea};
+/// use ab_boot::{Layout, LogArea};
 ///
 /// // The Orange Pi Zero 2W's 16 MiB SPI NOR flash.
 /// const LAYOUT: Layout = Layout {
