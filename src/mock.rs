@@ -1,10 +1,23 @@
 //! An in-memory flash with NOR semantics, for the tests: writing only
 //! clears bits, and erasing sets a whole sector back to `0xFF`.
 
+use crate::{Layout, LogArea};
 use alloc::vec;
 use alloc::vec::Vec;
 use embedded_storage::nor_flash::{
     ErrorType, NorFlash, NorFlashErrorKind, ReadNorFlash, check_erase, check_read, check_write,
+};
+
+/// The Orange Pi Zero 2W's 16 MiB SPI NOR flash, which the code was
+/// written for.
+pub const LAYOUT: Layout = Layout {
+    slots: [0x20_0000, 0x80_0000],
+    slot_size: 0x60_0000,
+    load_range: 0x4000_0000..0x7F00_0000,
+    log: LogArea {
+        at: [0xFF_C000, 0xFF_D000],
+        size: 0x1000,
+    },
 };
 
 pub struct Flash {

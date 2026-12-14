@@ -23,14 +23,12 @@
 //! with the next generation, its header last, and only then is the old
 //! sector erased; the valid sector with the higher generation is current.
 
-use crate::{BOOT_LOG, SECTOR, Slot};
+use crate::{LogArea, Slot};
 use embedded_storage::nor_flash::NorFlash;
 
 const MAGIC: [u8; 4] = *b"SXBL";
 const HEADER: u32 = 16;
 const RECORD: u32 = 8;
-/// Records each sector holds after its header.
-const RECORDS: u32 = (SECTOR - HEADER) / RECORD;
 
 const TRY: u8 = 1;
 const ATTEMPT: u8 = 2;
@@ -122,7 +120,8 @@ impl State {
 /// The boot log on a flash.
 pub struct BootLog<F> {
     flash: F,
-    /// The current sector's index in [`BOOT_LOG`], if either is valid.
+    area: LogArea,
+    /// The current sector's index in `area`, if either is valid.
     sector: Option<usize>,
     generation: u32,
     /// Where the next record goes, counted in records.
@@ -131,14 +130,14 @@ pub struct BootLog<F> {
 }
 
 impl<F: NorFlash> BootLog<F> {
-    /// Reads the log.
+    /// Reads the log from the two sectors of `area`.
     ///
     /// # Errors
     ///
     /// If the flash fails.
-    pub fn open(mut flash: F) -> Result<Self, F::Error> {
+    pub fn open(mut flash: F, area: LogArea) -> Result<Self, F::Error> {
         let mut current: Option<(usize, u32)> = None;
-        for (i, &at) in BOOT_LOG.iter().enumerate() {
+        for (i, &at) in area.at.iter().enumerate() {
             let mut h = [0; HEADER as usize];
             flash.read(at, &mut h)?;
             let word = |at: usize| u32::from_le_bytes([h[at], h[at + 1], h[at + 2], h[at + 3]]);
@@ -148,6 +147,7 @@ impl<F: NorFlash> BootLog<F> {
         }
         let mut log = Self {
             flash,
+            area,
             sector: current.map(|(i, _)| i),
             generation: current.map_or(0, |(_, g)| g),
             next: 0,
@@ -157,11 +157,12 @@ impl<F: NorFlash> BootLog<F> {
             const CHUNK: u32 = 512;
             let mut chunk = [0; CHUNK as usize];
             let per_chunk = CHUNK / RECORD;
-            for first in (0..RECORDS).step_by(per_chunk as usize) {
-                let n = per_chunk.min(RECORDS - first);
+            let records = log.records();
+            for first in (0..records).step_by(per_chunk as usize) {
+                let n = per_chunk.min(records - first);
                 let bytes = &mut chunk[..(n * RECORD) as usize];
                 log.flash
-                    .read(BOOT_LOG[i] + HEADER + first * RECORD, bytes)?;
+                    .read(area.at[i] + HEADER + first * RECORD, bytes)?;
                 for (k, r) in (first..).zip(bytes.chunks(RECORD as usize)) {
                     if r.iter().all(|&b| b == 0xFF) {
                         continue;
@@ -251,8 +252,8 @@ impl<F: NorFlash> BootLog<F> {
     ///
     /// If the flash fails.
     pub fn reset(&mut self) -> Result<(), F::Error> {
-        for at in BOOT_LOG {
-            self.flash.erase(at, at + SECTOR)?;
+        for at in self.area.at {
+            self.flash.erase(at, at + self.area.size)?;
         }
         self.sector = None;
         self.generation = 0;
@@ -271,12 +272,17 @@ impl<F: NorFlash> BootLog<F> {
         self.flash
     }
 
+    /// Records each sector holds after its header.
+    fn records(&self) -> u32 {
+        (self.area.size - HEADER) / RECORD
+    }
+
     fn append(&mut self, record: Record) -> Result<(), F::Error> {
         let mut state = self.state;
         state.apply(record);
         match self.sector {
-            Some(i) if self.next < RECORDS => {
-                let at = BOOT_LOG[i] + HEADER + self.next * RECORD;
+            Some(i) if self.next < self.records() => {
+                let at = self.area.at[i] + HEADER + self.next * RECORD;
                 self.next += 1;
                 self.flash.write(at, &record.encode())?;
                 self.state = state;
@@ -291,8 +297,8 @@ impl<F: NorFlash> BootLog<F> {
     fn compact(&mut self, state: State) -> Result<(), F::Error> {
         let old = self.sector;
         let new = old.map_or(0, |i| 1 - i);
-        let at = BOOT_LOG[new];
-        self.flash.erase(at, at + SECTOR)?;
+        let at = self.area.at[new];
+        self.flash.erase(at, at + self.area.size)?;
         let mut records = [Record::Attempt; 2 + u8::MAX as usize];
         records[0] = Record::Confirm(state.confirmed);
         let mut n = 1;
@@ -311,7 +317,8 @@ impl<F: NorFlash> BootLog<F> {
         // Last: until the header is whole, the old sector stays current.
         self.flash.write(at, &h)?;
         if let Some(i) = old {
-            self.flash.erase(BOOT_LOG[i], BOOT_LOG[i] + SECTOR)?;
+            self.flash
+                .erase(self.area.at[i], self.area.at[i] + self.area.size)?;
         }
         self.sector = Some(new);
         self.generation = generation;
@@ -328,15 +335,18 @@ impl<F: NorFlash> BootLog<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::Flash;
+    use crate::mock::{Flash, LAYOUT};
+
+    const LOG: [u32; 2] = LAYOUT.log.at;
+    const RECORDS: u32 = (LAYOUT.log.size - HEADER) / RECORD;
 
     fn reopen(log: BootLog<Flash>) -> BootLog<Flash> {
-        BootLog::open(log.into_inner()).unwrap()
+        BootLog::open(log.into_inner(), LAYOUT.log).unwrap()
     }
 
     #[test]
     fn empty_log_boots_a() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         assert_eq!(log.state(), State::default());
         assert_eq!(log.begin_boot().unwrap(), Slot::A);
         // Writes nothing.
@@ -345,7 +355,7 @@ mod tests {
 
     #[test]
     fn trial_runs_out_and_falls_back() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         log.try_slot(Slot::B, 3).unwrap();
         for _ in 0..3 {
             log = reopen(log);
@@ -360,7 +370,7 @@ mod tests {
 
     #[test]
     fn confirmed_trial_sticks() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         log.try_slot(Slot::B, 3).unwrap();
         log.begin_boot().unwrap();
         assert!(log.confirm(Slot::B).unwrap());
@@ -374,7 +384,7 @@ mod tests {
 
     #[test]
     fn failed_trial_slot_ends_the_trial() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         log.try_slot(Slot::B, 3).unwrap();
         assert_eq!(log.begin_boot().unwrap(), Slot::B);
         log.boot_failed(Slot::B).unwrap();
@@ -387,7 +397,7 @@ mod tests {
 
     #[test]
     fn survives_many_updates_across_both_sectors() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         let mut slot = Slot::A;
         for _ in 0..1000 {
             slot = slot.other();
@@ -417,13 +427,13 @@ mod tests {
 
     #[test]
     fn cut_off_record_is_ignored() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         log.try_slot(Slot::B, 3).unwrap();
         let mut flash = log.into_inner();
         // An Attempt whose writing stopped after its first two bytes.
-        let at = BOOT_LOG[0] + HEADER + 2 * RECORD;
+        let at = LOG[0] + HEADER + 2 * RECORD;
         flash.fill(at, &Record::Attempt.encode()[..2]);
-        log = BootLog::open(flash).unwrap();
+        log = BootLog::open(flash, LAYOUT.log).unwrap();
         assert_eq!(log.state().trial.unwrap().used, 0);
         log.begin_boot().unwrap();
         assert_eq!(reopen(log).state().trial.unwrap().used, 1);
@@ -431,22 +441,22 @@ mod tests {
 
     #[test]
     fn cut_off_compaction_keeps_the_old_sector() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         log.try_slot(Slot::B, 3).unwrap();
         log.begin_boot().unwrap();
         let mut flash = log.into_inner();
         // A compaction into sector 1 that stopped before its header was
         // whole: records written, header magic only.
-        flash.fill(BOOT_LOG[1] + HEADER, &Record::Confirm(Slot::B).encode());
-        flash.fill(BOOT_LOG[1], &MAGIC);
-        log = BootLog::open(flash).unwrap();
+        flash.fill(LOG[1] + HEADER, &Record::Confirm(Slot::B).encode());
+        flash.fill(LOG[1], &MAGIC);
+        log = BootLog::open(flash, LAYOUT.log).unwrap();
         assert_eq!(log.state().confirmed, Slot::A);
         assert_eq!(log.state().trial.unwrap().used, 1);
     }
 
     #[test]
     fn reset_empties_it() {
-        let mut log = BootLog::open(Flash::new()).unwrap();
+        let mut log = BootLog::open(Flash::new(), LAYOUT.log).unwrap();
         log.try_slot(Slot::B, 3).unwrap();
         log.confirm(Slot::B).unwrap();
         log.reset().unwrap();
