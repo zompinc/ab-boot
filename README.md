@@ -13,9 +13,17 @@ The code started as sunxi-hal's `crates/sunxi-flash`; its history comes with it.
 ## Formats
 
 - **Slot:** a 256-byte header (`SXSL`, entry point, entries, length, SHA-256), then the program and its files, each copied to its DRAM address at boot. See `src/slot.rs`.
-- **Boot log:** which slot is confirmed and which, if any, is on trial. See `src/log.rs`.
+- **Boot log on NOR flash** (`log::NorStore`, `SXBL`): 8-byte records appended to one of two sectors, compacted into the other when full. See `src/log/nor.rs`.
+- **Boot log on a block device** (`log::BlockStore`, `SXLB`): the whole state in one of two 512-byte blocks, written in turn, each with a generation and a SHA-256. See `src/log/block.rs`.
 
 The magics are what flashed boards already carry, so a format change gets a new magic or version rather than a silent reinterpretation.
+
+## Using it from a HAL
+
+1. Define the board's `Layout` as a constant: slot offsets and size, the DRAM range slots may load into, and the log's two areas. `const _: () = assert!(LAYOUT.is_valid());` checks it at compile time.
+1. Give it the storage: any `embedded_storage::nor_flash::NorFlash` works as is; an SD driver implements `storage::BlockDevice` (read and write whole 512-byte blocks) and wraps it in `storage::Blocks` for slots.
+1. boot-select: `BootLog::open(NorStore::new(flash, LAYOUT.log))` (or `BlockStore::new(card, LAYOUT.log)`), `begin_boot`, then `slot::load` with a closure giving each entry's DRAM, `boot_failed` and the other slot if it fails, and start the program with `handoff(slot)` in `x0`.
+1. The program: `SlotWriter` to write the slot not running, `finish` to check it, `try_slot`, reset; once it works, `confirm`.
 
 ## Build and test
 
