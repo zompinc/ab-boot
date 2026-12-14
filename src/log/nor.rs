@@ -186,7 +186,11 @@ where
     }
 
     fn reset(&mut self) -> Result<(), F::Error> {
-        for at in self.area.at {
+        // The current sector last: the other may hold an older state (a
+        // compaction cut off before its erase), which must not outlive it.
+        let current = self.sector.unwrap_or(1);
+        for i in [1 - current, current] {
+            let at = self.area.at[i];
             self.flash.erase(at, at + self.area.size)?;
         }
         self.sector = None;
@@ -368,8 +372,8 @@ mod tests {
         assert!(log.reset().is_err());
         let mut flash = log.into_inner();
         flash.cut_after(None);
-        let state = open(flash).state();
-        assert!(state == current || state == State::default(), "{state:?}");
+        let after = open(flash).state();
+        assert!(after == current || after == State::default(), "{after:?}");
     }
 
     #[test]
