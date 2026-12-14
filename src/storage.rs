@@ -122,7 +122,7 @@ pub struct Blocks<B> {
 
 /// Bytes in a block, for offsets.
 #[expect(clippy::cast_possible_truncation, reason = "512")]
-const BLOCK32: u32 = BLOCK as u32;
+pub(crate) const BLOCK32: u32 = BLOCK as u32;
 
 /// A length within one read or write, which a `u32` offset bounds.
 #[expect(clippy::cast_possible_truncation, reason = "offsets are u32")]

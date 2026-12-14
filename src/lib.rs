@@ -57,12 +57,14 @@ pub struct Layout {
 }
 
 /// The boot log's two areas, written in turn: two erase sectors on NOR
-/// flash ([`log::NorStore`]).
+/// flash ([`log::NorStore`]), two blocks on a block device
+/// ([`log::BlockStore`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogArea {
     /// The offset of each area.
     pub at: [u32; 2],
-    /// Bytes in each area: the flash's erase sector size.
+    /// Bytes in each area: the erase sector size on NOR flash, 512 on a
+    /// block device.
     pub size: u32,
 }
 

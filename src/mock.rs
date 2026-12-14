@@ -140,6 +140,7 @@ impl core::fmt::Debug for Flash {
 pub struct Card {
     pub bytes: Vec<u8>,
     pub writes: usize,
+    budget: Option<usize>,
 }
 
 impl Card {
@@ -147,10 +148,18 @@ impl Card {
         Self {
             bytes: vec![0; blocks * BLOCK],
             writes: 0,
+            budget: None,
         }
     }
 }
 
+impl PowerCut for Card {
+    fn cut_after(&mut self, units: Option<usize>) {
+        self.budget = units;
+    }
+}
+
+/// Out of range, or the power went.
 #[derive(Debug)]
 pub struct OutOfRange;
 
@@ -167,14 +176,25 @@ impl BlockDevice for Card {
         Ok(())
     }
 
+    /// A cut write leaves the block it was writing torn: its first half
+    /// new, the rest as it was.
     fn write(&mut self, first: u32, blocks: &[[u8; BLOCK]]) -> Result<(), Self::Error> {
         let dst = self
             .bytes
             .get_mut(first as usize * BLOCK..)
             .and_then(|b| b.get_mut(..blocks.len() * BLOCK))
             .ok_or(OutOfRange)?;
-        dst.copy_from_slice(blocks.as_flattened());
-        self.writes += blocks.len();
+        for (dst, src) in dst.chunks_mut(BLOCK).zip(blocks) {
+            match spend(&mut self.budget, 2) {
+                2 => dst.copy_from_slice(src),
+                1 => dst[..BLOCK / 2].copy_from_slice(&src[..BLOCK / 2]),
+                _ => {}
+            }
+            if self.budget == Some(0) {
+                return Err(OutOfRange);
+            }
+            self.writes += 1;
+        }
         Ok(())
     }
 }

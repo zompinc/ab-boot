@@ -14,12 +14,15 @@
 //! means slot A, confirmed.
 //!
 //! Where the log lives is a [`Store`]: [`NorStore`] appends records to NOR
-//! flash, programming a few bytes per change instead of erasing a sector.
-//! Each store survives a power loss at any point: the log then reads as it
+//! flash, programming a few bytes per change instead of erasing a sector;
+//! [`BlockStore`] writes the whole state to one of two blocks of an SD
+//! card, in turn. Each store survives a power loss at any point: the log then reads as it
 //! was before the change or after it, never anything else.
 
+mod block;
 mod nor;
 
+pub use block::BlockStore;
 pub use nor::NorStore;
 
 use crate::Slot;
@@ -77,7 +80,7 @@ impl State {
     }
 }
 
-/// Where a [`BootLog`] is kept: [`NorStore`].
+/// Where a [`BootLog`] is kept: [`NorStore`] or [`BlockStore`].
 ///
 /// Sealed: the crate's power-loss guarantees rest on each store's format.
 pub trait Store: sealed::Store {}
