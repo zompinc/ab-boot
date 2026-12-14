@@ -1,0 +1,10 @@
+# Cargo build output
+/target/
+
+# Node tooling for the pre-commit hook
+node_modules/
+
+# Shared run and build configurations; personal editor settings stay local.
+/.vscode/*
+!/.vscode/tasks.json
+!/.vscode/extensions.json

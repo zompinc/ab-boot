@@ -1,0 +1,6 @@
+# Matches sunxi-hal and rockchip-hal, so the crate builds with the same
+# compiler as the firmware that uses it. The target checks the no_std build.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-unknown-none-softfloat"]

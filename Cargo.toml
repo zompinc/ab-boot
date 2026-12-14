@@ -1,22 +1,22 @@
 [package]
-name = "sunxi-flash"
+name = "fw-slots"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "The SPI flash layout sunxi-hal boots from: program slots, their format and the boot log"
+description = "A/B firmware slots for bare-metal boards: slot images with SHA-256, a boot log, trial boots and fallback"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/zompinc/sunxi-hal"
+repository = "https://github.com/zompinc/fw-slots"
 publish = false
 
 [dependencies]
-# The flash behind the traits the board's driver (sunxi_hal::spi_nor) and
-# the tests' in-memory flash both implement.
+# The flash behind the traits a board's NOR driver and the tests' in-memory
+# flash both implement.
 embedded-storage = "0.3"
 # The digest that proves a slot whole before it boots.
 sha2             = { version = "0.11", default-features = false }
 
 [features]
-# Building slot images, for the PC tool (sunxi-run).
+# Building slot images, for the PC tools (sunxi-run, rockchip-run).
 alloc = []
 
 [lints.rust]
@@ -26,7 +26,3 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
-
-# Shared by the bare-metal crate and the PC tool, and tested on the PC, so
-# it is a workspace of its own like tools/sunxi-run.
-[workspace]

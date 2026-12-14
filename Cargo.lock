@@ -52,6 +52,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c815b3ed4213d85d6cfd274b871f430c0681084e28dfd4a537877f47f844ec83"
 
 [[package]]
+name = "fw-slots"
+version = "0.1.0"
+dependencies = [
+ "embedded-storage",
+ "sha2",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -75,14 +83,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
-]
-
-[[package]]
-name = "sunxi-flash"
-version = "0.1.0"
-dependencies = [
- "embedded-storage",
- "sha2",
 ]
 
 [[package]]
