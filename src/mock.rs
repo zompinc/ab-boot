@@ -59,6 +59,11 @@ impl Flash {
         }
     }
 
+    /// The bytes at `at`.
+    pub fn bytes(&self, at: u32, len: u32) -> Vec<u8> {
+        self.bytes[at as usize..][..len as usize].to_vec()
+    }
+
     /// Programs bytes as a write would, without counting it.
     pub fn fill(&mut self, at: u32, bytes: &[u8]) {
         for (b, new) in self.bytes[at as usize..].iter_mut().zip(bytes) {

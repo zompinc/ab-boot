@@ -208,7 +208,7 @@ where
 mod tests {
     use super::*;
     use crate::log::{BootLog, Trial};
-    use crate::mock::{Flash, LAYOUT};
+    use crate::mock::{Flash, LAYOUT, PowerCut};
 
     const LOG: [u32; 2] = LAYOUT.log.at;
     const RECORDS: u32 = (LAYOUT.log.size - HEADER) / RECORD;
@@ -343,6 +343,33 @@ mod tests {
         let cuts = at_every_point(Flash::new, |f| NorStore::new(f, LAYOUT.log), &prefix);
         // About 110 without the compaction.
         assert!(cuts > 150, "{cuts}");
+    }
+
+    #[test]
+    fn reset_cut_off_after_a_cut_off_compaction_keeps_the_current_state() {
+        // Fill sector 0, compact into sector 1, fill that, and compact
+        // back into sector 0, keeping sector 1 as a compaction cut off
+        // before its erase leaves it: valid, with the older state.
+        let mut log = open(Flash::new());
+        for i in 0..2 * RECORDS - 1 {
+            log.confirm(if i % 2 == 0 { Slot::B } else { Slot::A })
+                .unwrap();
+        }
+        log.try_slot(Slot::B, 3).unwrap();
+        let stale = log.storage().bytes(LOG[1], LAYOUT.log.size);
+        log.begin_boot().unwrap();
+        let current = log.state();
+        let mut flash = log.into_inner();
+        flash.fill(LOG[1], &stale);
+        log = open(flash);
+        assert_eq!(log.state(), current);
+        // A reset whose power goes after its first erase.
+        log.storage().cut_after(Some(2));
+        assert!(log.reset().is_err());
+        let mut flash = log.into_inner();
+        flash.cut_after(None);
+        let state = open(flash).state();
+        assert!(state == current || state == State::default(), "{state:?}");
     }
 
     #[test]
