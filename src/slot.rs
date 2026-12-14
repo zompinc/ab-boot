@@ -16,8 +16,8 @@
 //! length, then the bytes), so a program reads them the same way however it
 //! was started; the program itself is stored as it is.
 
+use crate::storage::Storage;
 use crate::{Layout, Slot};
-use embedded_storage::nor_flash::NorFlash;
 use sha2::{Digest as _, Sha256};
 
 /// The header's size; the first entry's bytes start at or after it.
@@ -257,7 +257,7 @@ pub fn data_file(bytes: &[u8]) -> Result<alloc::vec::Vec<u8>, Error> {
 /// A failed slot write or check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteError<E> {
-    /// The flash failed.
+    /// The storage failed.
     Flash(E),
     /// More bytes than a slot holds.
     TooLong,
@@ -265,34 +265,79 @@ pub enum WriteError<E> {
     Slot(Error),
 }
 
-/// Reads a slot's header from flash and checks its digest against the
-/// entries' bytes there.
+/// Reads a slot's header and checks it against the layout.
+///
+/// # Errors
+///
+/// [`WriteError::Slot`] if it is not a valid header, [`WriteError::Flash`]
+/// if the storage fails.
+pub fn read_header<S: Storage>(
+    storage: &mut S,
+    layout: &Layout,
+    slot: Slot,
+) -> Result<Header, WriteError<S::Error>> {
+    let mut bytes = [0; HEADER_SIZE];
+    storage
+        .read(layout.offset(slot), &mut bytes)
+        .map_err(WriteError::Flash)?;
+    Header::parse(&bytes, layout).map_err(WriteError::Slot)
+}
+
+/// For boot-select: copies `slot`'s program and files to DRAM, then checks
+/// them against the slot's digest there. `dram` gives the memory for an
+/// entry: `entry.len` bytes at `entry.addr`, which the header check has
+/// confirmed lie in the layout's [`load_range`](Layout::load_range).
+///
+/// # Errors
+///
+/// [`WriteError::Slot`] if the slot is not bootable, [`WriteError::Flash`]
+/// if the storage fails.
+pub fn load<S: Storage, D: AsMut<[u8]>>(
+    storage: &mut S,
+    layout: &Layout,
+    slot: Slot,
+    mut dram: impl FnMut(&Entry) -> D,
+) -> Result<Header, WriteError<S::Error>> {
+    let header = read_header(storage, layout, slot)?;
+    let mut verifier = header.verifier();
+    for e in header.entries() {
+        let mut dest = dram(e);
+        let dest = dest.as_mut();
+        storage
+            .read(layout.offset(slot) + e.offset, dest)
+            .map_err(WriteError::Flash)?;
+        verifier.update(dest);
+    }
+    verifier.finish().map_err(WriteError::Slot)?;
+    Ok(header)
+}
+
+/// Reads a slot's header and checks its digest against the entries' bytes
+/// in storage, without loading them anywhere.
 ///
 /// # Errors
 ///
 /// [`WriteError::Slot`] if it is not bootable, [`WriteError::Flash`] if
-/// the flash fails.
-pub fn verify<F: NorFlash>(
-    flash: &mut F,
+/// the storage fails.
+pub fn verify<S: Storage>(
+    storage: &mut S,
     layout: &Layout,
     slot: Slot,
-) -> Result<Header, WriteError<F::Error>> {
-    let mut bytes = [0; HEADER_SIZE];
-    flash
-        .read(layout.offset(slot), &mut bytes)
-        .map_err(WriteError::Flash)?;
-    let header = Header::parse(&bytes, layout).map_err(WriteError::Slot)?;
+) -> Result<Header, WriteError<S::Error>> {
+    let header = read_header(storage, layout, slot)?;
     let mut verifier = header.verifier();
-    let mut chunk = [0; 512];
+    // Several blocks a read, so a block device reads most of them in one
+    // go rather than one at a time.
+    let mut chunk = [0; 4096];
     for e in header.entries() {
         let mut at = layout.offset(slot) + e.offset;
         let end = at + e.len;
         while at < end {
-            // Lossless: at most 512.
-            #[expect(clippy::cast_possible_truncation, reason = "at most 512")]
+            // Lossless: at most 4096.
+            #[expect(clippy::cast_possible_truncation, reason = "at most 4096")]
             let n = (end - at).min(chunk.len() as u32);
             let part = &mut chunk[..n as usize];
-            flash.read(at, part).map_err(WriteError::Flash)?;
+            storage.read(at, part).map_err(WriteError::Flash)?;
             verifier.update(part);
             at += n;
         }
@@ -302,22 +347,23 @@ pub fn verify<F: NorFlash>(
 }
 
 /// Writes a slot image from the start, in pieces as they arrive (from the
-/// network, say), erasing each sector just before it is first written.
-pub struct SlotWriter<F> {
-    flash: F,
+/// network, say). On NOR flash it erases each sector just before it is
+/// first written.
+pub struct SlotWriter<S> {
+    storage: S,
     layout: Layout,
     slot: Slot,
     written: u32,
     erased: u32,
 }
 
-impl<F: NorFlash> SlotWriter<F> {
+impl<S: Storage> SlotWriter<S> {
     /// Starts writing `slot`. Nothing changes on the flash until the first
     /// [`write`](Self::write); from then on the slot no longer boots until
     /// [`finish`](Self::finish) succeeds.
-    pub fn new(flash: F, layout: &Layout, slot: Slot) -> Self {
+    pub fn new(storage: S, layout: &Layout, slot: Slot) -> Self {
         Self {
-            flash,
+            storage,
             layout: layout.clone(),
             slot,
             written: 0,
@@ -340,57 +386,58 @@ impl<F: NorFlash> SlotWriter<F> {
     /// # Errors
     ///
     /// [`WriteError::TooLong`] past the end of the slot,
-    /// [`WriteError::Flash`] if the flash fails.
-    pub fn write(&mut self, bytes: &[u8]) -> Result<(), WriteError<F::Error>> {
+    /// [`WriteError::Flash`] if the storage fails.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), WriteError<S::Error>> {
         let end = u32::try_from(bytes.len())
             .ok()
             .and_then(|n| self.written.checked_add(n))
             .filter(|&end| end <= self.layout.slot_size)
             .ok_or(WriteError::TooLong)?;
-        // Lossless: an erase size is far below 4 GiB.
-        #[expect(clippy::cast_possible_truncation, reason = "a sector size")]
-        let erase = F::ERASE_SIZE as u32;
-        while self.erased < end {
+        let erase = S::ERASE_SIZE;
+        while erase > 0 && self.erased < end {
             let at = self.layout.offset(self.slot) + self.erased;
-            self.flash
+            self.storage
                 .erase(at, at + erase)
                 .map_err(WriteError::Flash)?;
             self.erased += erase;
         }
-        self.flash
+        self.storage
             .write(self.layout.offset(self.slot) + self.written, bytes)
             .map_err(WriteError::Flash)?;
         self.written = end;
         Ok(())
     }
 
-    /// Checks that what was written is a whole, bootable slot, and gives
-    /// the flash back with the slot's header. Ask for the slot to be tried
+    /// Writes out anything held back, checks that what was written is a
+    /// whole, bootable slot, and gives the storage back with the slot's
+    /// header. Ask for the slot to be tried
     /// next ([`BootLog::try_slot`](crate::log::BootLog::try_slot)) only
     /// after this succeeds.
     ///
     /// # Errors
     ///
     /// [`WriteError::Slot`] if the slot is not bootable or not all of it
-    /// was written, [`WriteError::Flash`] if the flash fails.
-    pub fn finish(mut self) -> Result<(F, Header), WriteError<F::Error>> {
-        let header = verify(&mut self.flash, &self.layout, self.slot)?;
+    /// was written, [`WriteError::Flash`] if the storage fails.
+    pub fn finish(mut self) -> Result<(S, Header), WriteError<S::Error>> {
+        self.storage.flush().map_err(WriteError::Flash)?;
+        let header = verify(&mut self.storage, &self.layout, self.slot)?;
         if header.length != self.written {
             return Err(WriteError::Slot(Error::BadLength));
         }
-        Ok((self.flash, header))
+        Ok((self.storage, header))
     }
 
-    /// Gives the flash back, abandoning the write.
-    pub fn into_inner(self) -> F {
-        self.flash
+    /// Gives the storage back, abandoning the write.
+    pub fn into_inner(self) -> S {
+        self.storage
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::{Flash, LAYOUT};
+    use crate::mock::{Card, Flash, LAYOUT};
+    use crate::storage::Blocks;
 
     const ENTRY: u32 = 0x4000_0000;
 
@@ -441,6 +488,63 @@ mod tests {
             verify(&mut flash, &LAYOUT, Slot::A)
                 .is_err_and(|e| e == WriteError::Slot(Error::Empty))
         );
+    }
+
+    #[test]
+    fn writer_writes_a_slot_to_a_block_device() {
+        let image = image();
+        // The slots at the same offsets as on the flash: 16 MiB of card.
+        let mut w = SlotWriter::new(Blocks::new(Card::new(32 * 1024)), &LAYOUT, Slot::B);
+        for piece in image.chunks(700) {
+            w.write(piece).unwrap();
+        }
+        let (mut card, header) = w.finish().unwrap();
+        assert_eq!(header.length as usize, image.len());
+        assert_eq!(verify(&mut card, &LAYOUT, Slot::B).unwrap(), header);
+        let at = LAYOUT.offset(Slot::B) as usize;
+        assert_eq!(
+            &card.into_inner().unwrap().bytes[at..][..image.len()],
+            image
+        );
+    }
+
+    #[test]
+    fn load_copies_each_entry_and_checks_them() {
+        let image = image();
+        let mut w = SlotWriter::new(Flash::new(), &LAYOUT, Slot::A);
+        w.write(&image).unwrap();
+        let (mut flash, header) = w.finish().unwrap();
+        let mut dram: alloc::vec::Vec<_> = header
+            .entries()
+            .iter()
+            .map(|e| alloc::vec![0; e.len as usize])
+            .collect();
+        let mut next = dram.iter_mut();
+        let mut asked = alloc::vec::Vec::new();
+        let loaded = load(&mut flash, &LAYOUT, Slot::A, |e| {
+            asked.push(e.addr);
+            next.next().unwrap().as_mut_slice()
+        });
+        assert_eq!(loaded, Ok(header));
+        assert_eq!(asked, [ENTRY, 0x4100_0000, 0x4120_0000]);
+        assert_eq!(dram[0], b"program!");
+        assert_eq!(dram[2], b"\x03\0\0\0ini");
+    }
+
+    #[test]
+    fn load_fails_a_slot_changed_since_it_was_written() {
+        let mut image = image();
+        let last = image.len() - 2;
+        image[last] ^= 1;
+        let mut flash = Flash::new();
+        flash.fill(LAYOUT.offset(Slot::B), &image);
+        let loaded = load(
+            &mut flash,
+            &LAYOUT,
+            Slot::B,
+            |e| alloc::vec![0; e.len as usize],
+        );
+        assert_eq!(loaded, Err(WriteError::Slot(Error::Digest)));
     }
 
     #[test]
