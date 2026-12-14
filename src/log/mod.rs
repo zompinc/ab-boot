@@ -236,3 +236,118 @@ impl<S: Store> BootLog<S> {
         Ok(())
     }
 }
+
+/// Tests every store runs: a power loss at any point.
+#[cfg(test)]
+pub(crate) mod power_loss {
+    use super::{BootLog, State, Store, sealed};
+    use crate::Slot;
+    use crate::mock::PowerCut;
+    use alloc::vec::Vec;
+
+    /// A change to the log.
+    #[derive(Clone, Copy, Debug)]
+    pub enum Op {
+        Try(Slot, u8),
+        Boot,
+        Failed(Slot),
+        Confirm(Slot),
+        Reset,
+    }
+
+    fn run<S: Store>(log: &mut BootLog<S>, op: Op) -> Result<(), super::Error<S>> {
+        match op {
+            Op::Try(slot, tries) => log.try_slot(slot, tries),
+            Op::Boot => log.begin_boot().map(|_| ()),
+            Op::Failed(slot) => log.boot_failed(slot),
+            Op::Confirm(slot) => log.confirm(slot).map(|_| ()),
+            Op::Reset => log.reset(),
+        }
+    }
+
+    /// An update, its trial and confirmation, one that falls back, one
+    /// that fails to load, and a reset.
+    pub const SCENARIO: &[Op] = &[
+        Op::Try(Slot::B, 3),
+        Op::Boot,
+        Op::Boot,
+        Op::Confirm(Slot::B),
+        Op::Try(Slot::A, 2),
+        Op::Boot,
+        Op::Boot,
+        Op::Boot,
+        Op::Try(Slot::A, 1),
+        Op::Boot,
+        Op::Failed(Slot::A),
+        Op::Reset,
+        Op::Try(Slot::B, 2),
+        Op::Boot,
+        Op::Confirm(Slot::B),
+    ];
+
+    /// Runs `prefix`, then [`SCENARIO`] with the power lost after 0, 1, 2
+    /// ... units of work, until a run finishes with no loss. After each
+    /// loss the log must read as it was just before the interrupted change
+    /// or just after it; the change is then made again if it was lost, and
+    /// the rest of the scenario must end as an uninterrupted run does.
+    /// Returns how many points it cut at.
+    pub fn at_every_point<S: Store>(
+        fresh: impl Fn() -> <S as sealed::Store>::Inner,
+        open: impl Fn(<S as sealed::Store>::Inner) -> S,
+        prefix: &[Op],
+    ) -> usize
+    where
+        <S as sealed::Store>::Inner: PowerCut,
+    {
+        let start = |budget| {
+            let mut log = BootLog::open(open(fresh())).unwrap();
+            for &op in prefix {
+                run(&mut log, op).unwrap();
+            }
+            log.storage().cut_after(budget);
+            log
+        };
+        // The uninterrupted run: the state before and after each change.
+        let mut log = start(None);
+        let mut states: Vec<State> = Vec::from([log.state()]);
+        for &op in SCENARIO {
+            run(&mut log, op).unwrap();
+            states.push(log.state());
+        }
+        let reopen = |log: BootLog<S>| {
+            let mut device = log.into_inner();
+            device.cut_after(None);
+            BootLog::open(open(device)).unwrap()
+        };
+        for cut in 0.. {
+            let mut log = start(Some(cut));
+            let mut lost = None;
+            for (k, &op) in SCENARIO.iter().enumerate() {
+                if run(&mut log, op).is_err() {
+                    lost = Some(k);
+                    break;
+                }
+            }
+            let Some(k) = lost else {
+                return cut;
+            };
+            log = reopen(log);
+            let (before, after) = (states[k], states[k + 1]);
+            let now = log.state();
+            assert!(
+                now == before || now == after,
+                "power lost at {cut} in {:?}: {now:?}, not {before:?} or {after:?}",
+                SCENARIO[k]
+            );
+            if now != after {
+                run(&mut log, SCENARIO[k]).unwrap();
+            }
+            for &op in &SCENARIO[k + 1..] {
+                run(&mut log, op).unwrap();
+            }
+            assert_eq!(log.state(), states[SCENARIO.len()], "power lost at {cut}");
+            assert_eq!(reopen(log).state(), states[SCENARIO.len()]);
+        }
+        unreachable!()
+    }
+}

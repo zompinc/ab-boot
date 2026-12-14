@@ -21,10 +21,32 @@ pub const LAYOUT: Layout = Layout {
     },
 };
 
+/// Storage that can lose power part way through, for the power-loss
+/// tests.
+pub trait PowerCut {
+    /// Loses power once this many units of work are done: a byte
+    /// programmed, half an erase, half a block. `None` never does.
+    fn cut_after(&mut self, units: Option<usize>);
+}
+
+/// Spends `n` units of `budget`, returning how many it could: all `n`, or
+/// fewer when the power goes.
+fn spend(budget: &mut Option<usize>, n: usize) -> usize {
+    match budget {
+        None => n,
+        Some(left) => {
+            let done = n.min(*left);
+            *left -= done;
+            done
+        }
+    }
+}
+
 pub struct Flash {
     bytes: Vec<u8>,
     pub writes: usize,
     pub erases: usize,
+    budget: Option<usize>,
 }
 
 impl Flash {
@@ -33,6 +55,7 @@ impl Flash {
             bytes: vec![0xFF; 16 << 20],
             writes: 0,
             erases: 0,
+            budget: None,
         }
     }
 
@@ -66,18 +89,39 @@ impl NorFlash for Flash {
     const WRITE_SIZE: usize = 1;
     const ERASE_SIZE: usize = 4096;
 
+    /// A cut erase leaves the first half erased and the rest as it was.
     fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         check_erase(self, from, to)?;
-        self.bytes[from as usize..to as usize].fill(0xFF);
+        let range = from as usize..to as usize;
+        let half = range.len() / 2;
+        match spend(&mut self.budget, 2) {
+            2 => self.bytes[range].fill(0xFF),
+            1 => self.bytes[range][..half].fill(0xFF),
+            _ => {}
+        }
+        if self.budget == Some(0) {
+            return Err(NorFlashErrorKind::Other);
+        }
         self.erases += 1;
         Ok(())
     }
 
+    /// A cut write programs the bytes up to the cut.
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
         check_write(self, offset, bytes.len())?;
-        self.fill(offset, bytes);
+        let done = spend(&mut self.budget, bytes.len());
+        self.fill(offset, &bytes[..done]);
+        if done < bytes.len() || self.budget == Some(0) {
+            return Err(NorFlashErrorKind::Other);
+        }
         self.writes += 1;
         Ok(())
+    }
+}
+
+impl PowerCut for Flash {
+    fn cut_after(&mut self, units: Option<usize>) {
+        self.budget = units;
     }
 }
 

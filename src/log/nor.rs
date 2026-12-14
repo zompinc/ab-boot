@@ -334,6 +334,18 @@ mod tests {
     }
 
     #[test]
+    fn power_loss_anywhere_leaves_the_state_before_or_after() {
+        use crate::log::power_loss::{Op, at_every_point};
+        // Nearly fills the first sector, so the scenario compacts.
+        let prefix: alloc::vec::Vec<_> = (0..RECORDS - 6)
+            .map(|i| Op::Confirm(if i % 2 == 0 { Slot::B } else { Slot::A }))
+            .collect();
+        let cuts = at_every_point(Flash::new, |f| NorStore::new(f, LAYOUT.log), &prefix);
+        // About 110 without the compaction.
+        assert!(cuts > 150, "{cuts}");
+    }
+
+    #[test]
     fn reset_empties_it() {
         let mut log = open(Flash::new());
         log.try_slot(Slot::B, 3).unwrap();
