@@ -1,6 +1,7 @@
 //! An in-memory flash with NOR semantics, for the tests: writing only
 //! clears bits, and erasing sets a whole sector back to `0xFF`.
 
+use crate::storage::{BLOCK, BlockDevice};
 use crate::{Layout, LogArea};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -83,5 +84,48 @@ impl NorFlash for Flash {
 impl core::fmt::Debug for Flash {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "Flash({} writes, {} erases)", self.writes, self.erases)
+    }
+}
+
+/// An in-memory SD card: 512-byte blocks, written over in place.
+pub struct Card {
+    pub bytes: Vec<u8>,
+    pub writes: usize,
+}
+
+impl Card {
+    pub fn new(blocks: usize) -> Self {
+        Self {
+            bytes: vec![0; blocks * BLOCK],
+            writes: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct OutOfRange;
+
+impl BlockDevice for Card {
+    type Error = OutOfRange;
+
+    fn read(&mut self, first: u32, blocks: &mut [[u8; BLOCK]]) -> Result<(), Self::Error> {
+        let src = self
+            .bytes
+            .get(first as usize * BLOCK..)
+            .and_then(|b| b.get(..blocks.len() * BLOCK))
+            .ok_or(OutOfRange)?;
+        blocks.as_flattened_mut().copy_from_slice(src);
+        Ok(())
+    }
+
+    fn write(&mut self, first: u32, blocks: &[[u8; BLOCK]]) -> Result<(), Self::Error> {
+        let dst = self
+            .bytes
+            .get_mut(first as usize * BLOCK..)
+            .and_then(|b| b.get_mut(..blocks.len() * BLOCK))
+            .ok_or(OutOfRange)?;
+        dst.copy_from_slice(blocks.as_flattened());
+        self.writes += blocks.len();
+        Ok(())
     }
 }
