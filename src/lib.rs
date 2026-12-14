@@ -57,7 +57,7 @@ pub struct Layout {
 }
 
 /// The boot log's two areas, written in turn: two erase sectors on NOR
-/// flash.
+/// flash ([`log::NorStore`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogArea {
     /// The offset of each area.
