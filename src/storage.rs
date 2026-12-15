@@ -283,6 +283,51 @@ impl<B: BlockDevice> Blocks<B> {
     }
 }
 
+/// Storage that calls `tick` before each operation, so a long write or
+/// check can serve something else as it goes: a USB device, a watchdog, a
+/// progress report.
+pub struct Ticking<S, F> {
+    storage: S,
+    tick: F,
+}
+
+impl<S, F: FnMut()> Ticking<S, F> {
+    /// Wraps `storage`.
+    pub fn new(storage: S, tick: F) -> Self {
+        Self { storage, tick }
+    }
+
+    /// The storage, unwrapped.
+    pub fn into_inner(self) -> S {
+        self.storage
+    }
+}
+
+impl<S: Storage, F: FnMut()> Storage for Ticking<S, F> {
+    type Error = S::Error;
+    const ERASE_SIZE: u32 = S::ERASE_SIZE;
+
+    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        (self.tick)();
+        self.storage.read(offset, bytes)
+    }
+
+    fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
+        (self.tick)();
+        self.storage.erase(from, to)
+    }
+
+    fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        (self.tick)();
+        self.storage.write(offset, bytes)
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        (self.tick)();
+        self.storage.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,5 +373,17 @@ mod tests {
             }
         }
         assert_eq!(s.into_inner().unwrap().bytes, model);
+    }
+    #[test]
+    fn ticking_ticks_before_each_operation() {
+        let mut ticks = 0;
+        let mut s = Ticking::new(Blocks::new(Card::new(4)), || ticks += 1);
+        s.write(4, b"abc").unwrap();
+        let mut back = [0; 3];
+        s.read(4, &mut back).unwrap();
+        s.flush().unwrap();
+        assert_eq!(&back, b"abc");
+        drop(s);
+        assert_eq!(ticks, 3);
     }
 }
