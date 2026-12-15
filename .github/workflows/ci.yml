@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  ACT:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    # Public repo: GitHub-hosted only; fork PRs must never reach a self-hosted runner.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # The version, components and targets come from rust-toolchain.toml,
+      # the same file local builds use.
+      - name: Rust toolchain
+        run: |
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !env.ACT }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      # The pre-commit hook over every file: Prettier, final newlines, rustfmt.
+      - name: Format
+        run: |
+          pnpm install --frozen-lockfile
+          sh .husky/pre-commit all
+
+      # Each feature set, on the host and on bare metal.
+      - name: Clippy
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features alloc -- -D warnings
+          cargo clippy --target aarch64-unknown-none-softfloat -- -D warnings
+          cargo clippy --target aarch64-unknown-none-softfloat --features alloc -- -D warnings
+
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features
+
+      - name: Tests
+        run: |
+          cargo test
+          cargo test --all-features
+
+  # The oldest Rust that Cargo.toml's rust-version promises.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Rust toolchain
+        run: |
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          msrv=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$msrv" --profile minimal --target aarch64-unknown-none-softfloat
+          echo "MSRV=$msrv" >> "$GITHUB_ENV"
+
+      - name: Check
+        run: |
+          cargo "+$MSRV" check --all-features
+          cargo "+$MSRV" check --target aarch64-unknown-none-softfloat
