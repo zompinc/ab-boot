@@ -1,0 +1,24 @@
+[package]
+name = "ab-boot-loader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "The USB protocol between a board's resident loader and the PC: write programs to DRAM, run them, store ab-boot slots"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zompinc/ab-boot"
+publish = false
+
+[dependencies]
+# The slots STORE writes, and the storage it writes them to.
+ab-boot = { path = ".." }
+
+[dev-dependencies]
+# Building slot images for the store tests.
+ab-boot = { path = "..", features = ["alloc"] }
+
+[features]
+# The PC's side: a client over any Read + Write port.
+std = []
+
+[lints]
+workspace = true

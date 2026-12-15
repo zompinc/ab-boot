@@ -11,6 +11,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ab-boot-loader"
+version = "0.1.0"
+dependencies = [
+ "ab-boot",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

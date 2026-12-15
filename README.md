@@ -10,6 +10,10 @@ It is `no_std` and chip-neutral. Each board describes where things live with a l
 
 The code started as sunxi-hal's `crates/sunxi-flash`; its history comes with it.
 
+## ab-boot-loader
+
+[`loader/`](loader) is a second crate: the USB protocol between a board's resident loader and the PC, which writes programs to DRAM, runs them, and stores slots ([`loader/PROTOCOL.md`](loader/PROTOCOL.md)). It is `no_std` and has no `unsafe`; its `std` feature adds the PC's client. Each HAL keeps its USB driver and memory map, and plugs them in.
+
 ## Formats
 
 - **Slot:** a 256-byte header (`SXSL`, entry point, entries, length, SHA-256), then the program and its files, each copied to its DRAM address at boot. See `src/slot.rs`.
@@ -45,6 +49,7 @@ Not on crates.io yet; depend on it by git or path:
 
 ```toml
 ab-boot = { git = "https://github.com/zompinc/ab-boot" }
+ab-boot-loader = { git = "https://github.com/zompinc/ab-boot" }
 ```
 
 ## License
