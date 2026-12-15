@@ -19,10 +19,16 @@ sha2             = { version = "0.11", default-features = false }
 # Building slot images, for the PC tools (sunxi-run, rockchip-run).
 alloc = []
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace]
+members = ["loader"]
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
