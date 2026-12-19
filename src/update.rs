@@ -19,9 +19,17 @@
 //!
 //! The payload follows. The signature covers the header only, and the
 //! header holds the payload's digest: a board checks the header before
-//! taking any of the payload, then hashes the payload as it writes it
-//! ([`Verifier`]), and boots it only if the digest matches.
+//! taking any of the payload, then writes it to the spare slot through an
+//! [`Installer`], which hashes the same bytes it writes, and only a slot
+//! whose digest matched can be tried ([`BootLog::try_update`]).
+//!
+//! Versions are [`version`]s: major, minor and patch in one number.
+//!
+//! [`BootLog::try_update`]: crate::log::BootLog::try_update
 
+use crate::Slot;
+use crate::slot::{Header, SlotWriter, WriteError};
+use crate::storage::Storage;
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 
@@ -169,6 +177,103 @@ impl Verifier {
             Err(Error::Digest)
         }
     }
+}
+
+/// Writes an update's payload to a slot, hashing exactly the bytes it
+/// writes, so that what was checked is what will boot.
+pub struct Installer<S> {
+    writer: SlotWriter<S>,
+    verifier: Verifier,
+}
+
+/// Why an install failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallError<E> {
+    /// The payload is not the one signed for.
+    Update(Error),
+    /// The slot failed to write, or what was written is not bootable.
+    Slot(WriteError<E>),
+}
+
+impl<S: Storage> Installer<S> {
+    /// Starts installing `update` through `writer`, which writes the spare
+    /// slot.
+    pub fn new(update: &Update, writer: SlotWriter<S>) -> Self {
+        Self {
+            writer,
+            verifier: update.verifier(),
+        }
+    }
+
+    /// Writes the next bytes of the payload.
+    ///
+    /// # Errors
+    ///
+    /// As [`SlotWriter::write`].
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), WriteError<S::Error>> {
+        self.verifier.update(bytes);
+        self.writer.write(bytes)
+    }
+
+    /// Checks that the payload was all of the one signed for and that the
+    /// slot is bootable: the storage back, and the proof to try the slot
+    /// with.
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError`] saying why not.
+    pub fn finish(self) -> Result<(S, Installed), InstallError<S::Error>> {
+        let slot = self.writer.slot();
+        self.verifier.finish().map_err(InstallError::Update)?;
+        let (storage, header) = self.writer.finish().map_err(InstallError::Slot)?;
+        Ok((storage, Installed { slot, header }))
+    }
+
+    /// Gives the storage back, abandoning the install.
+    pub fn into_inner(self) -> S {
+        self.writer.into_inner()
+    }
+}
+
+/// A slot that an [`Installer`] wrote and checked: only this can be
+/// tried as an update.
+#[derive(Debug)]
+pub struct Installed {
+    slot: Slot,
+    header: Header,
+}
+
+impl Installed {
+    /// The slot written.
+    #[must_use]
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    /// Its header.
+    #[must_use]
+    pub fn header(&self) -> &Header {
+        &self.header
+    }
+}
+
+/// A version as updates carry it: `major`, `minor` and `patch` in one
+/// number that grows with each.
+#[must_use]
+pub const fn version(major: u16, minor: u16, patch: u32) -> u64 {
+    ((major as u64) << 48) | ((minor as u64) << 32) | patch as u64
+}
+
+/// The [`version`] of a version string, `major.minor.patch` and anything
+/// after a `+` or `-` (as `0.1.76+703495f`): `None` if it is not one.
+#[must_use]
+pub fn parse_version(text: &str) -> Option<u64> {
+    let core = text.split(['+', '-']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    parts.next().is_none().then(|| version(major, minor, patch))
 }
 
 /// A public key's id, as the header carries it: the first 8 bytes of its

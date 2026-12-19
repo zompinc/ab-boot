@@ -194,6 +194,21 @@ impl<S: Store> BootLog<S> {
         self.append(Record::Try(slot, tries))
     }
 
+    /// After an [`Installer`](crate::update::Installer) has written a
+    /// signed update and it checks out: boot it next, up to `tries` times
+    /// until it confirms itself.
+    ///
+    /// # Errors
+    ///
+    /// If the storage fails.
+    pub fn try_update(
+        &mut self,
+        installed: &crate::update::Installed,
+        tries: u8,
+    ) -> Result<(), Error<S>> {
+        self.try_slot(installed.slot(), tries)
+    }
+
     /// The running program works: boot `slot` from now on, ending any
     /// trial. Returns whether that changed anything; it writes nothing if
     /// `slot` is already confirmed with no trial.
