@@ -20,6 +20,7 @@ extern crate alloc;
 pub mod log;
 pub mod slot;
 pub mod storage;
+pub mod update;
 
 #[cfg(test)]
 mod mock;

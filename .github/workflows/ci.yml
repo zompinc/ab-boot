@@ -46,6 +46,7 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --workspace --all-targets --features alloc -- -D warnings
+          cargo clippy --workspace --all-targets --features sign -- -D warnings
           cargo clippy --all-targets -p ab-boot-loader --features std -- -D warnings
           cargo clippy --workspace --target aarch64-unknown-none-softfloat -- -D warnings
           cargo clippy --workspace --target aarch64-unknown-none-softfloat --features alloc -- -D warnings
