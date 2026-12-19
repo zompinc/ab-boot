@@ -170,3 +170,90 @@ fn an_empty_payload_is_refused() {
     let update = sign(PRODUCT, 5, &[], &SEED);
     assert_eq!(check(&update, 4), Err(Error::BadLength));
 }
+
+mod install {
+    use super::*;
+    use crate::log::{BootLog, NorStore};
+    use crate::mock::{Flash, LAYOUT};
+    use crate::slot::{self, SlotWriter};
+
+    fn image() -> Vec<u8> {
+        slot::build(&LAYOUT, 0x4000_0000, b"program!", &[(0x4100_0000, b"data")]).unwrap()
+    }
+
+    /// Installs `payload` under `update`'s header, `piece` bytes a write.
+    fn install(
+        update: &Update,
+        payload: &[u8],
+        piece: usize,
+    ) -> Result<(Flash, Installed), InstallError<<Flash as crate::storage::Storage>::Error>> {
+        let mut i = Installer::new(update, SlotWriter::new(Flash::new(), &LAYOUT, Slot::B));
+        for chunk in payload.chunks(piece) {
+            i.write(chunk).map_err(InstallError::Slot)?;
+        }
+        i.finish()
+    }
+
+    #[test]
+    fn a_signed_slot_installs_and_is_tried() {
+        let image = image();
+        let update = sign(PRODUCT, 5, &image, &SEED);
+        let parsed = check(&update, 4).unwrap();
+        let (flash, installed) = install(&parsed, &update[HEADER_SIZE..], 100).unwrap();
+        assert_eq!(installed.slot(), Slot::B);
+        assert_eq!(installed.header().length as usize, image.len());
+        let mut log = BootLog::open(NorStore::new(flash, LAYOUT.log)).unwrap();
+        log.try_update(&installed, 3).unwrap();
+        assert_eq!(log.state().trial.unwrap().slot, Slot::B);
+    }
+
+    #[test]
+    fn a_payload_other_than_the_signed_one_is_not_installed() {
+        let image = image();
+        let update = sign(PRODUCT, 5, &image, &SEED);
+        let parsed = check(&update, 4).unwrap();
+        // Another valid slot: it would boot, but it is not what was signed.
+        let other = slot::build(&LAYOUT, 0x4000_0000, b"program?", &[]).unwrap();
+        assert_eq!(
+            install(&parsed, &other, 100).unwrap_err(),
+            InstallError::Update(Error::Digest)
+        );
+        let mut cut = update[HEADER_SIZE..].to_vec();
+        cut.pop();
+        assert_eq!(
+            install(&parsed, &cut, 100).unwrap_err(),
+            InstallError::Update(Error::Digest)
+        );
+    }
+
+    #[test]
+    fn a_signed_payload_that_is_not_a_slot_is_not_installed() {
+        let update = sign(PRODUCT, 5, &payload(), &SEED);
+        let parsed = check(&update, 4).unwrap();
+        assert!(matches!(
+            install(&parsed, &update[HEADER_SIZE..], 100).unwrap_err(),
+            InstallError::Slot(_)
+        ));
+    }
+}
+
+#[test]
+fn versions_order_by_major_then_minor_then_patch() {
+    assert!(version(0, 1, 76) < version(0, 1, 77));
+    assert!(version(0, 1, u32::MAX) < version(0, 2, 0));
+    assert!(version(0, u16::MAX, u32::MAX) < version(1, 0, 0));
+    assert_eq!(parse_version("0.1.76+703495f877"), Some(version(0, 1, 76)));
+    assert_eq!(parse_version("1.2.3"), Some(version(1, 2, 3)));
+    assert_eq!(parse_version("1.2.3-beta"), Some(version(1, 2, 3)));
+    for bad in [
+        "",
+        "1.2",
+        "1.2.3.4",
+        "a.b.c",
+        "1.2.x",
+        "70000.0.0",
+        "v1.2.3",
+    ] {
+        assert_eq!(parse_version(bad), None, "{bad}");
+    }
+}
