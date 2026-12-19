@@ -52,8 +52,8 @@ pub enum Error {
     Signature,
     /// Not newer than the program running.
     NotNewer,
-    /// Longer than the board takes.
-    TooLong,
+    /// No payload, or longer than the board takes.
+    BadLength,
     /// The payload does not match its digest, or is longer or shorter
     /// than the header says.
     Digest,
@@ -116,8 +116,8 @@ impl Update {
             return Err(Error::NotNewer);
         }
         let length = word(header, 32);
-        if length > max_length {
-            return Err(Error::TooLong);
+        if length == 0 || length > max_length {
+            return Err(Error::BadLength);
         }
         let mut digest = [0; 32];
         digest.copy_from_slice(&header[48..80]);

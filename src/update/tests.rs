@@ -119,7 +119,7 @@ fn a_payload_longer_than_the_board_takes_is_refused() {
     let keys = [public_key(&SEED)];
     assert_eq!(
         Update::parse(header(&update), PRODUCT, &keys, 4, 4999),
-        Err(Error::TooLong)
+        Err(Error::BadLength)
     );
     assert!(Update::parse(header(&update), PRODUCT, &keys, 4, 5000).is_ok());
 }
@@ -163,4 +163,10 @@ fn hex<const N: usize>(s: &str) -> [u8; N] {
     core::array::from_fn(|i| {
         u8::from_str_radix(core::str::from_utf8(&s[2 * i..2 * i + 2]).unwrap(), 16).unwrap()
     })
+}
+
+#[test]
+fn an_empty_payload_is_refused() {
+    let update = sign(PRODUCT, 5, &[], &SEED);
+    assert_eq!(check(&update, 4), Err(Error::BadLength));
 }

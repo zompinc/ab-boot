@@ -17,7 +17,7 @@ The code started as sunxi-hal's `crates/sunxi-flash`; its history comes with it.
 ## Formats
 
 - **Slot:** a 256-byte header (`SXSL`, entry point, entries, length, SHA-256), then the program and its files, each copied to its DRAM address at boot. See `src/slot.rs`.
-- **Update** (`ABUP`): a 256-byte header (product, version, payload length and SHA-256, key id), signed with Ed25519, then a slot image. A board takes it only for its own product, newer than what it runs, and signed by a key built into it: it checks the header first, then hashes the payload as it writes it to the spare slot. The `sign` feature makes them. See `src/update.rs`.
+- **Update** (`ABUP`): a 256-byte header (product, version, payload length and SHA-256, key id), signed with Ed25519, then a slot image. A board takes it only for its own product, newer than what it runs, and signed by a key built into it: it checks the header first, then hashes the payload as it writes it to the spare slot. The `sign` feature makes them. See `src/update.rs`. Signatures guard what reaches the board through its program (over USB, or a file it is given); without secure boot, someone holding a card or flash chip can still write a slot directly.
 - **Boot log on NOR flash** (`log::NorStore`, `SXBL`): 8-byte records appended to one of two sectors, compacted into the other when full. See `src/log/nor.rs`.
 - **Boot log on a block device** (`log::BlockStore`, `SXLB`): the whole state in one of two 512-byte blocks, written in turn, each with a generation and a SHA-256. See `src/log/block.rs`.
 
