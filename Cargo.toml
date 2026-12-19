@@ -14,10 +14,14 @@ publish = false
 embedded-storage = "0.3"
 # The digest that proves a slot whole before it boots.
 sha2             = { version = "0.11", default-features = false }
+# Checks an update's signature before it is installed.
+ed25519-dalek    = { version = "3.0", default-features = false }
 
 [features]
 # Building slot images, for the PC tools (sunxi-run, rockchip-run).
 alloc = []
+# Signing updates, for the PC tools; zeroize wipes the key from memory.
+sign = ["alloc", "ed25519-dalek/zeroize"]
 
 [lints]
 workspace = true
