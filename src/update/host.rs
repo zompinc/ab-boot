@@ -342,6 +342,9 @@ mod tests {
             program(b"not an elf"),
             Err(ProgramError::NotElf(_))
         ));
+        let mut big = program_elf(b"x", 5);
+        big[5] = 2; // EI_DATA: big-endian
+        assert!(program(&big).is_err());
     }
 
     #[test]
