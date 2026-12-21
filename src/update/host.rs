@@ -187,7 +187,7 @@ mod tests {
     /// An `AArch64` ELF whose one loaded segment, at [`BASE`], holds `data`,
     /// with symbols at the given offsets into it: just what [`program`]
     /// reads, written field by field.
-    fn elf_with(data: &[u8], symbols: &[(&str, u64)]) -> Vec<u8> {
+    fn elf_with(data: &[u8], symbols: &[(&str, u64, u64)]) -> Vec<u8> {
         fn put(out: &mut Vec<u8>, fields: &[(u64, usize)]) {
             for &(value, size) in fields {
                 out.extend_from_slice(&value.to_le_bytes()[..size]);
@@ -198,7 +198,7 @@ mod tests {
         }
         let mut strtab = alloc::vec![0u8];
         let mut symtab = alloc::vec![0u8; 24];
-        for (name, at) in symbols {
+        for (name, at, size) in symbols {
             let name_at = strtab.len() as u64;
             strtab.extend_from_slice(name.as_bytes());
             strtab.push(0);
@@ -211,7 +211,7 @@ mod tests {
                     (0, 1),
                     (0xFFF1, 2),
                     (BASE + at, 8),
-                    (8, 8),
+                    (*size, 8),
                 ],
             );
         }
@@ -282,7 +282,7 @@ mod tests {
         let mut data = [0u8; 32];
         data[..product.len()].copy_from_slice(product);
         data[16..24].copy_from_slice(&version.to_le_bytes());
-        elf_with(&data, &[(PRODUCT_SYMBOL, 0), (VERSION_SYMBOL, 16)])
+        elf_with(&data, &[(PRODUCT_SYMBOL, 0, 16), (VERSION_SYMBOL, 16, 8)])
     }
 
     #[test]
@@ -297,18 +297,43 @@ mod tests {
     fn refuses_a_program_without_both() {
         assert_eq!(program(&program_elf(b"", 5)), Err(ProgramError::NoProduct));
         assert_eq!(program(&program_elf(b"x", 0)), Err(ProgramError::NoVersion));
-        let only_product = elf_with(&[b'x'; 16], &[(PRODUCT_SYMBOL, 0)]);
+        let only_product = elf_with(&[b'x'; 16], &[(PRODUCT_SYMBOL, 0, 16)]);
         assert_eq!(
             program(&only_product),
             Err(ProgramError::NoSymbol(VERSION_SYMBOL))
         );
         // A version symbol at the segment's end, with only 4 of its bytes.
-        let cut = elf_with(&[b'x'; 20], &[(PRODUCT_SYMBOL, 0), (VERSION_SYMBOL, 16)]);
+        let cut = elf_with(
+            &[b'x'; 20],
+            &[(PRODUCT_SYMBOL, 0, 16), (VERSION_SYMBOL, 16, 8)],
+        );
         assert_eq!(program(&cut), Err(ProgramError::NotInData(VERSION_SYMBOL)));
         assert!(matches!(
             program(b"not an elf"),
             Err(ProgramError::NotElf(_))
         ));
+    }
+
+    #[test]
+    fn refuses_symbols_of_the_wrong_size_or_twice() {
+        let mut data = [0u8; 32];
+        data[..1].copy_from_slice(b"x");
+        data[16..24].copy_from_slice(&5u64.to_le_bytes());
+        // A u32 version: the next 4 bytes are not part of it.
+        let short = elf_with(&data, &[(PRODUCT_SYMBOL, 0, 16), (VERSION_SYMBOL, 16, 4)]);
+        assert!(program(&short).is_err(), "{:?}", program(&short));
+        // A &str product: a pointer and a length, not the name.
+        let pointer = elf_with(&data, &[(PRODUCT_SYMBOL, 0, 8), (VERSION_SYMBOL, 16, 8)]);
+        assert!(program(&pointer).is_err(), "{:?}", program(&pointer));
+        let twice = elf_with(
+            &data,
+            &[
+                (PRODUCT_SYMBOL, 0, 16),
+                (VERSION_SYMBOL, 16, 8),
+                (VERSION_SYMBOL, 24, 8),
+            ],
+        );
+        assert!(program(&twice).is_err(), "{:?}", program(&twice));
     }
 
     #[test]
