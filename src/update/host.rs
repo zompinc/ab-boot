@@ -79,7 +79,7 @@ fn digit(c: u8) -> Option<u8> {
 /// What a program says it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
-    /// The product's name, 1 to 16 bytes, none zero.
+    /// The product's name, 1 to 16 bytes of printable ASCII, no spaces.
     pub product: Vec<u8>,
     /// Its [`version`](super::version), not 0.
     pub version: u64,
@@ -115,6 +115,10 @@ pub enum ProgramError {
     },
     /// The symbol is not in the program's loaded data.
     NotInData(&'static str),
+    /// More than one segment loads over the symbol.
+    Overlapping(&'static str),
+    /// The product name is not printable ASCII without spaces.
+    BadProduct,
     /// A big-endian program: the version would be misread.
     BigEndian,
     /// A slot image of 4 GiB or more.
@@ -134,6 +138,8 @@ impl fmt::Display for ProgramError {
             Self::WrongSymbol { name, len } => write!(f, "{name} is not {len} bytes of data"),
             Self::BigEndian => write!(f, "a big-endian program; updates are little-endian"),
             Self::TooLarge => write!(f, "a slot image of 4 GiB or more"),
+            Self::Overlapping(name) => write!(f, "{name} is in more than one segment"),
+            Self::BadProduct => write!(f, "{PRODUCT_SYMBOL} is not printable ASCII without spaces"),
             Self::NotInData(name) => write!(f, "{name} is not in the program's data"),
             Self::NoProduct => write!(f, "no product name ({PRODUCT_SYMBOL} is empty)"),
             Self::NoVersion => write!(f, "no version ({VERSION_SYMBOL} is 0)"),
@@ -161,6 +167,9 @@ pub fn program(elf: &[u8]) -> Result<Program, ProgramError> {
     let version = u64::from_le_bytes(version.try_into().unwrap_or_default());
     if product.is_empty() {
         return Err(ProgramError::NoProduct);
+    }
+    if !product.iter().all(u8::is_ascii_graphic) {
+        return Err(ProgramError::BadProduct);
     }
     if version == 0 {
         return Err(ProgramError::NoVersion);
@@ -204,11 +213,19 @@ fn symbol<'a>(
         return Err(ProgramError::WrongSymbol { name, len });
     }
     let address = sym.address();
-    file.segments()
-        .find_map(|s| {
-            let at = usize::try_from(address.checked_sub(s.address())?).ok()?;
-            s.data().ok()?.get(at..at.checked_add(len)?)
-        })
+    let end = address.saturating_add(len as u64);
+    // Segments that overlap it: with two, which bytes load last is up to
+    // the runner, so the version signed might not be the one that runs.
+    let mut covering = file
+        .segments()
+        .filter(|s| address < s.address().saturating_add(s.size()) && s.address() < end);
+    let segment = covering.next().ok_or(ProgramError::NotInData(name))?;
+    if covering.next().is_some() {
+        return Err(ProgramError::Overlapping(name));
+    }
+    let at = address.checked_sub(segment.address());
+    at.and_then(|at| usize::try_from(at).ok())
+        .and_then(|at| segment.data().ok()?.get(at..at.checked_add(len)?))
         .ok_or(ProgramError::NotInData(name))
 }
 
