@@ -276,6 +276,17 @@ pub fn parse_version(text: &str) -> Option<u64> {
     parts.next().is_none().then(|| version(major, minor, patch))
 }
 
+/// Shows a [`version`] as `major.minor.patch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersionText(pub u64);
+
+impl core::fmt::Display for VersionText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let v = self.0;
+        write!(f, "{}.{}.{}", v >> 48, (v >> 32) & 0xFFFF, v & 0xFFFF_FFFF)
+    }
+}
+
 /// A public key's id, as the header carries it: the first 8 bytes of its
 /// SHA-256.
 #[must_use]
@@ -336,6 +347,9 @@ pub fn sign(product: &[u8], version: u64, payload: &[u8], seed: &[u8; 32]) -> al
     out.extend_from_slice(payload);
     out
 }
+
+#[cfg(feature = "std")]
+pub mod host;
 
 #[cfg(test)]
 mod tests;

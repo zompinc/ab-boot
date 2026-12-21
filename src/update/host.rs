@@ -1,0 +1,338 @@
+//! The PC tools' side of updates (feature `std`): the signing key from the
+//! environment, and a program's product and version from its ELF, so each
+//! runner (rockchip-run, sunxi-run) keeps only its slot-image build.
+//!
+//! A program that takes updates carries two symbols: `UPDATE_PRODUCT`, its
+//! product name in 16 bytes, zero padded, and `UPDATE_VERSION`, its
+//! [`version`](super::version) as a little-endian `u64`.
+
+use alloc::string::{String, ToString as _};
+use alloc::vec::Vec;
+use core::fmt;
+use std::env;
+
+use super::{PRODUCT_SIZE, VersionText, sign};
+
+/// The environment variable that holds the signing key: its 32-byte seed
+/// as 64 hex digits.
+pub const KEY_VAR: &str = "UPDATE_SIGNING_KEY";
+
+/// The symbol that holds a program's product name.
+pub const PRODUCT_SYMBOL: &str = "UPDATE_PRODUCT";
+
+/// The symbol that holds a program's version.
+pub const VERSION_SYMBOL: &str = "UPDATE_VERSION";
+
+/// Why there is no signing key. The messages never include the key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyError {
+    /// [`KEY_VAR`] is not set.
+    NotSet,
+    /// [`KEY_VAR`] is not 64 hex digits.
+    NotHex,
+}
+
+impl fmt::Display for KeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSet => write!(f, "{KEY_VAR} is not set"),
+            Self::NotHex => write!(f, "{KEY_VAR} is not 32 bytes in hex"),
+        }
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+/// The signing key from [`KEY_VAR`].
+///
+/// # Errors
+///
+/// It is not set, or not 64 hex digits.
+pub fn signing_key_from_env() -> Result<[u8; 32], KeyError> {
+    let text = env::var(KEY_VAR).map_err(|_| KeyError::NotSet)?;
+    parse_key(&text).ok_or(KeyError::NotHex)
+}
+
+/// A 32-byte key from 64 hex digits, with surrounding whitespace allowed.
+#[must_use]
+pub fn parse_key(text: &str) -> Option<[u8; 32]> {
+    let text = text.trim().as_bytes();
+    if text.len() != 64 {
+        return None;
+    }
+    let mut key = [0; 32];
+    for (byte, pair) in key.iter_mut().zip(text.chunks(2)) {
+        *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Some(key)
+}
+
+fn digit(c: u8) -> Option<u8> {
+    #[expect(clippy::cast_possible_truncation, reason = "a hex digit is below 16")]
+    char::from(c).to_digit(16).map(|d| d as u8)
+}
+
+/// What a program says it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// The product's name, 1 to 16 bytes, none zero.
+    pub product: Vec<u8>,
+    /// Its [`version`](super::version), not 0.
+    pub version: u64,
+}
+
+impl fmt::Display for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {}",
+            String::from_utf8_lossy(&self.product),
+            VersionText(self.version)
+        )
+    }
+}
+
+/// Why a program's product and version could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgramError {
+    /// Not an ELF file this can read.
+    NotElf(String),
+    /// The symbol is missing: not a program that takes updates.
+    NoSymbol(&'static str),
+    /// The symbol is not in the program's loaded data.
+    NotInData(&'static str),
+    /// The product name is empty.
+    NoProduct,
+    /// The version is 0.
+    NoVersion,
+}
+
+impl fmt::Display for ProgramError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotElf(e) => write!(f, "not an ELF program: {e}"),
+            Self::NoSymbol(name) => write!(f, "no {name}: not a program that takes updates"),
+            Self::NotInData(name) => write!(f, "{name} is not in the program's data"),
+            Self::NoProduct => write!(f, "no product name ({PRODUCT_SYMBOL} is empty)"),
+            Self::NoVersion => write!(f, "no version ({VERSION_SYMBOL} is 0)"),
+        }
+    }
+}
+
+impl std::error::Error for ProgramError {}
+
+/// The product and version the program `elf` carries.
+///
+/// # Errors
+///
+/// Not an ELF file, a symbol missing or not in its data, an empty product
+/// name, or version 0.
+pub fn program(elf: &[u8]) -> Result<Program, ProgramError> {
+    let file = object::File::parse(elf).map_err(|e| ProgramError::NotElf(e.to_string()))?;
+    let product = symbol(&file, PRODUCT_SYMBOL, PRODUCT_SIZE)?;
+    let product: Vec<u8> = product.iter().copied().take_while(|&b| b != 0).collect();
+    let version = symbol(&file, VERSION_SYMBOL, 8)?;
+    let version = u64::from_le_bytes(version.try_into().unwrap_or_default());
+    if product.is_empty() {
+        return Err(ProgramError::NoProduct);
+    }
+    if version == 0 {
+        return Err(ProgramError::NoVersion);
+    }
+    Ok(Program { product, version })
+}
+
+/// The program `elf`'s update: `slot_image` signed with `seed` as the
+/// product and version it carries.
+///
+/// # Errors
+///
+/// As [`program`].
+pub fn sign_program(
+    elf: &[u8],
+    slot_image: &[u8],
+    seed: &[u8; 32],
+) -> Result<(Vec<u8>, Program), ProgramError> {
+    let program = program(elf)?;
+    let update = sign(&program.product, program.version, slot_image, seed);
+    Ok((update, program))
+}
+
+/// The `len` bytes of the symbol `name`, as loaded.
+fn symbol<'a>(
+    file: &object::File<'a>,
+    name: &'static str,
+    len: usize,
+) -> Result<&'a [u8], ProgramError> {
+    use object::{Object as _, ObjectSegment as _, ObjectSymbol as _};
+    let address = file
+        .symbols()
+        .find(|s| s.name() == Ok(name))
+        .ok_or(ProgramError::NoSymbol(name))?
+        .address();
+    file.segments()
+        .find_map(|s| {
+            let at = usize::try_from(address.checked_sub(s.address())?).ok()?;
+            s.data().ok()?.get(at..at.checked_add(len)?)
+        })
+        .ok_or(ProgramError::NotInData(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::{Update, public_key, version};
+    const BASE: u64 = 0x4000_0000;
+
+    /// An `AArch64` ELF whose one loaded segment, at [`BASE`], holds `data`,
+    /// with symbols at the given offsets into it: just what [`program`]
+    /// reads, written field by field.
+    fn elf_with(data: &[u8], symbols: &[(&str, u64)]) -> Vec<u8> {
+        fn put(out: &mut Vec<u8>, fields: &[(u64, usize)]) {
+            for &(value, size) in fields {
+                out.extend_from_slice(&value.to_le_bytes()[..size]);
+            }
+        }
+        fn pad(out: &mut Vec<u8>, to: usize) {
+            out.resize(out.len().next_multiple_of(to), 0);
+        }
+        let mut strtab = alloc::vec![0u8];
+        let mut symtab = alloc::vec![0u8; 24];
+        for (name, at) in symbols {
+            let name_at = strtab.len() as u64;
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+            // Global object, absolute.
+            put(
+                &mut symtab,
+                &[
+                    (name_at, 4),
+                    (0x11, 1),
+                    (0, 1),
+                    (0xFFF1, 2),
+                    (BASE + at, 8),
+                    (8, 8),
+                ],
+            );
+        }
+        let data_at = 128;
+        let symtab_at = (data_at + data.len()).next_multiple_of(8);
+        let strtab_at = symtab_at + symtab.len();
+        let sections_at = (strtab_at + strtab.len()).next_multiple_of(8);
+
+        let mut out = b"\x7fELF\x02\x01\x01".to_vec();
+        out.resize(16, 0);
+        put(
+            &mut out,
+            &[
+                (2, 2),
+                (183, 2),
+                (1, 4),
+                (BASE, 8),
+                (64, 8),
+                (sections_at as u64, 8),
+            ],
+        );
+        put(
+            &mut out,
+            &[(0, 4), (64, 2), (56, 2), (1, 2), (64, 2), (3, 2), (2, 2)],
+        );
+        let len = data.len() as u64;
+        put(
+            &mut out,
+            &[
+                (1, 4),
+                (4, 4),
+                (data_at as u64, 8),
+                (BASE, 8),
+                (BASE, 8),
+                (len, 8),
+                (len, 8),
+                (16, 8),
+            ],
+        );
+        pad(&mut out, data_at);
+        out.extend_from_slice(data);
+        pad(&mut out, 8);
+        out.extend_from_slice(&symtab);
+        out.extend_from_slice(&strtab);
+        pad(&mut out, 8);
+        out.resize(out.len() + 64, 0); // the null section
+        let section = |out: &mut Vec<u8>, kind, at: usize, size: usize, link, info, entry| {
+            put(
+                out,
+                &[
+                    (0, 4),
+                    (kind, 4),
+                    (0, 8),
+                    (0, 8),
+                    (at as u64, 8),
+                    (size as u64, 8),
+                ],
+            );
+            put(out, &[(link, 4), (info, 4), (8, 8), (entry, 8)]);
+        };
+        section(&mut out, 2, symtab_at, symtab.len(), 2, 1, 24); // SHT_SYMTAB
+        section(&mut out, 3, strtab_at, strtab.len(), 0, 0, 0); // SHT_STRTAB, also the section names
+        out
+    }
+
+    /// A program with `product` at offset 0 and `version` at 16.
+    fn program_elf(product: &[u8], version: u64) -> Vec<u8> {
+        let mut data = [0u8; 32];
+        data[..product.len()].copy_from_slice(product);
+        data[16..24].copy_from_slice(&version.to_le_bytes());
+        elf_with(&data, &[(PRODUCT_SYMBOL, 0), (VERSION_SYMBOL, 16)])
+    }
+
+    #[test]
+    fn reads_the_product_and_version() {
+        let p = program(&program_elf(b"call-recorder", version(1, 2, 3))).unwrap();
+        assert_eq!(p.product, b"call-recorder");
+        assert_eq!(p.version, version(1, 2, 3));
+        assert_eq!(alloc::format!("{p}"), "call-recorder 1.2.3");
+    }
+
+    #[test]
+    fn refuses_a_program_without_both() {
+        assert_eq!(program(&program_elf(b"", 5)), Err(ProgramError::NoProduct));
+        assert_eq!(program(&program_elf(b"x", 0)), Err(ProgramError::NoVersion));
+        let only_product = elf_with(&[b'x'; 16], &[(PRODUCT_SYMBOL, 0)]);
+        assert_eq!(
+            program(&only_product),
+            Err(ProgramError::NoSymbol(VERSION_SYMBOL))
+        );
+        // A version symbol at the segment's end, with only 4 of its bytes.
+        let cut = elf_with(&[b'x'; 20], &[(PRODUCT_SYMBOL, 0), (VERSION_SYMBOL, 16)]);
+        assert_eq!(program(&cut), Err(ProgramError::NotInData(VERSION_SYMBOL)));
+        assert!(matches!(
+            program(b"not an elf"),
+            Err(ProgramError::NotElf(_))
+        ));
+    }
+
+    #[test]
+    fn signs_what_the_program_says_it_is() {
+        let seed = [7; 32];
+        let image = [0xA5; 300];
+        let (update, p) =
+            sign_program(&program_elf(b"orange", version(0, 4, 1)), &image, &seed).unwrap();
+        let header = update[..super::super::HEADER_SIZE].try_into().unwrap();
+        let parsed = Update::parse(header, b"orange", &[public_key(&seed)], 0, 1 << 20).unwrap();
+        assert_eq!(parsed.version, p.version);
+        assert_eq!(&update[super::super::HEADER_SIZE..], &image);
+    }
+
+    #[test]
+    fn keys_are_64_hex_digits() {
+        let hex = "00112233445566778899aabbccddeeff00112233445566778899AABBCCDDEEFF";
+        let key = parse_key(&alloc::format!("  {hex}\n")).unwrap();
+        assert_eq!(key[..3], [0x00, 0x11, 0x22]);
+        assert_eq!(key[31], 0xFF);
+        assert_eq!(parse_key(&hex[..62]), None);
+        assert_eq!(parse_key(&alloc::format!("{hex}00")), None);
+        assert_eq!(parse_key(&hex.replace('a', "g")), None);
+        // Not ASCII: a multi-byte character where a digit pair would be.
+        assert_eq!(parse_key(&alloc::format!("{}\u{e9}", &hex[..62])), None);
+    }
+}
