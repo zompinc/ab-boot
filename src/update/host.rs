@@ -249,7 +249,8 @@ mod tests {
                 ],
             );
         }
-        let data_at = 128;
+        // Room for a second program header ([`overlapping`]).
+        let data_at = 192;
         let symtab_at = (data_at + data.len()).next_multiple_of(8);
         let strtab_at = symtab_at + symtab.len();
         let sections_at = (strtab_at + strtab.len()).next_multiple_of(8);
@@ -309,6 +310,13 @@ mod tests {
         section(&mut out, 2, symtab_at, symtab.len(), 2, 1, 24); // SHT_SYMTAB
         section(&mut out, 3, strtab_at, strtab.len(), 0, 0, 0); // SHT_STRTAB, also the section names
         out
+    }
+
+    /// `elf` with its segment loaded twice, over itself.
+    fn overlapping(mut elf: Vec<u8>) -> Vec<u8> {
+        elf[56] = 2; // e_phnum
+        elf.copy_within(64..120, 120);
+        elf
     }
 
     /// A program with `product` at offset 0 and `version` at 16.
@@ -371,6 +379,27 @@ mod tests {
             ],
         );
         assert!(program(&twice).is_err(), "{:?}", program(&twice));
+    }
+
+    #[test]
+    fn refuses_a_symbol_in_two_segments() {
+        let elf = program_elf(b"x", 5);
+        assert!(program(&elf).is_ok());
+        let twice = overlapping(elf);
+        assert!(program(&twice).is_err(), "{:?}", program(&twice));
+    }
+
+    #[test]
+    fn refuses_a_product_name_that_is_not_printable() {
+        for name in [
+            &b"bad\x1b[2J"[..],
+            b"tab\there",
+            b"caf\xc3\xa9",
+            b"two words",
+        ] {
+            let r = program(&program_elf(name, 5));
+            assert!(r.is_err(), "{name:?}: {r:?}");
+        }
     }
 
     #[test]
