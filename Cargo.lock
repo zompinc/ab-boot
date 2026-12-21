@@ -10,6 +10,7 @@ dependencies = [
  "embedded-storage",
  "object",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

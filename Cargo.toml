@@ -19,6 +19,8 @@ ed25519-dalek    = { version = "3.0", default-features = false }
 # Reads the product and version symbols from a program's ELF, for the
 # PC tools' signed updates (feature std).
 object           = { version = "0.41", default-features = false, features = ["read_core", "elf"], optional = true }
+# Wipes the signing key the PC tools read from the environment (feature std).
+zeroize          = { version = "1.8", default-features = false, features = ["alloc"], optional = true }
 
 [features]
 # Building slot images, for the PC tools (sunxi-run, rockchip-run).
@@ -27,7 +29,7 @@ alloc = []
 sign = ["alloc", "ed25519-dalek/zeroize"]
 # The PC tools' side of updates: the signing key from the environment, and
 # a program's product and version from its ELF.
-std = ["sign", "dep:object"]
+std = ["sign", "dep:object", "dep:zeroize"]
 
 [lints]
 workspace = true

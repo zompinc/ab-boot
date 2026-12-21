@@ -11,6 +11,8 @@ use alloc::vec::Vec;
 use core::fmt;
 use std::env;
 
+use zeroize::Zeroizing;
+
 use super::{PRODUCT_SIZE, VersionText, sign};
 
 /// The environment variable that holds the signing key: its 32-byte seed
@@ -43,24 +45,26 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
-/// The signing key from [`KEY_VAR`].
+/// The signing key from [`KEY_VAR`], wiped from memory when dropped, as
+/// is the variable's text read here.
 ///
 /// # Errors
 ///
 /// It is not set, or not 64 hex digits.
-pub fn signing_key_from_env() -> Result<[u8; 32], KeyError> {
-    let text = env::var(KEY_VAR).map_err(|_| KeyError::NotSet)?;
+pub fn signing_key_from_env() -> Result<Zeroizing<[u8; 32]>, KeyError> {
+    let text = Zeroizing::new(env::var(KEY_VAR).map_err(|_| KeyError::NotSet)?);
     parse_key(&text).ok_or(KeyError::NotHex)
 }
 
-/// A 32-byte key from 64 hex digits, with surrounding whitespace allowed.
+/// A 32-byte key from 64 hex digits, with surrounding whitespace allowed,
+/// wiped from memory when dropped.
 #[must_use]
-pub fn parse_key(text: &str) -> Option<[u8; 32]> {
+pub fn parse_key(text: &str) -> Option<Zeroizing<[u8; 32]>> {
     let text = text.trim().as_bytes();
     if text.len() != 64 {
         return None;
     }
-    let mut key = [0; 32];
+    let mut key = Zeroizing::new([0; 32]);
     for (byte, pair) in key.iter_mut().zip(text.chunks(2)) {
         *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
