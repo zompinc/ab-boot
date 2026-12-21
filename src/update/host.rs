@@ -99,8 +99,22 @@ pub enum ProgramError {
     NotElf(String),
     /// The symbol is missing: not a program that takes updates.
     NoSymbol(&'static str),
+    /// The symbol is defined more than once.
+    Twice(&'static str),
+    /// The symbol is not data of the size it must be: declared with
+    /// another type.
+    WrongSymbol {
+        /// The symbol.
+        name: &'static str,
+        /// The bytes it must have.
+        len: usize,
+    },
     /// The symbol is not in the program's loaded data.
     NotInData(&'static str),
+    /// A big-endian program: the version would be misread.
+    BigEndian,
+    /// A slot image of 4 GiB or more.
+    TooLarge,
     /// The product name is empty.
     NoProduct,
     /// The version is 0.
@@ -112,6 +126,10 @@ impl fmt::Display for ProgramError {
         match self {
             Self::NotElf(e) => write!(f, "not an ELF program: {e}"),
             Self::NoSymbol(name) => write!(f, "no {name}: not a program that takes updates"),
+            Self::Twice(name) => write!(f, "{name} is defined more than once"),
+            Self::WrongSymbol { name, len } => write!(f, "{name} is not {len} bytes of data"),
+            Self::BigEndian => write!(f, "a big-endian program; updates are little-endian"),
+            Self::TooLarge => write!(f, "a slot image of 4 GiB or more"),
             Self::NotInData(name) => write!(f, "{name} is not in the program's data"),
             Self::NoProduct => write!(f, "no product name ({PRODUCT_SYMBOL} is empty)"),
             Self::NoVersion => write!(f, "no version ({VERSION_SYMBOL} is 0)"),
@@ -128,7 +146,11 @@ impl std::error::Error for ProgramError {}
 /// Not an ELF file, a symbol missing or not in its data, an empty product
 /// name, or version 0.
 pub fn program(elf: &[u8]) -> Result<Program, ProgramError> {
+    use object::Object as _;
     let file = object::File::parse(elf).map_err(|e| ProgramError::NotElf(e.to_string()))?;
+    if !file.is_little_endian() {
+        return Err(ProgramError::BigEndian);
+    }
     let product = symbol(&file, PRODUCT_SYMBOL, PRODUCT_SIZE)?;
     let product: Vec<u8> = product.iter().copied().take_while(|&b| b != 0).collect();
     let version = symbol(&file, VERSION_SYMBOL, 8)?;
@@ -147,29 +169,37 @@ pub fn program(elf: &[u8]) -> Result<Program, ProgramError> {
 ///
 /// # Errors
 ///
-/// As [`program`].
+/// As [`program`], or [`ProgramError::TooLarge`].
 pub fn sign_program(
     elf: &[u8],
     slot_image: &[u8],
     seed: &[u8; 32],
 ) -> Result<(Vec<u8>, Program), ProgramError> {
+    if u32::try_from(slot_image.len()).is_err() {
+        return Err(ProgramError::TooLarge);
+    }
     let program = program(elf)?;
     let update = sign(&program.product, program.version, slot_image, seed);
     Ok((update, program))
 }
 
-/// The `len` bytes of the symbol `name`, as loaded.
+/// The `len` bytes of the symbol `name`, as loaded: a data symbol of
+/// exactly that size, defined once.
 fn symbol<'a>(
     file: &object::File<'a>,
     name: &'static str,
     len: usize,
 ) -> Result<&'a [u8], ProgramError> {
-    use object::{Object as _, ObjectSegment as _, ObjectSymbol as _};
-    let address = file
-        .symbols()
-        .find(|s| s.name() == Ok(name))
-        .ok_or(ProgramError::NoSymbol(name))?
-        .address();
+    use object::{Object as _, ObjectSegment as _, ObjectSymbol as _, SymbolKind};
+    let mut found = file.symbols().filter(|s| s.name() == Ok(name));
+    let sym = found.next().ok_or(ProgramError::NoSymbol(name))?;
+    if found.next().is_some() {
+        return Err(ProgramError::Twice(name));
+    }
+    if sym.kind() != SymbolKind::Data || sym.size() != len as u64 {
+        return Err(ProgramError::WrongSymbol { name, len });
+    }
+    let address = sym.address();
     file.segments()
         .find_map(|s| {
             let at = usize::try_from(address.checked_sub(s.address())?).ok()?;
