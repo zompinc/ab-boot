@@ -346,10 +346,10 @@ mod tests {
 
     #[test]
     fn reads_the_product_and_version() {
-        let p = program(&program_elf(b"call-recorder", version(1, 2, 3))).unwrap();
-        assert_eq!(p.product, b"call-recorder");
+        let p = program(&program_elf(b"some-product", version(1, 2, 3))).unwrap();
+        assert_eq!(p.product, b"some-product");
         assert_eq!(p.version, version(1, 2, 3));
-        assert_eq!(alloc::format!("{p}"), "call-recorder 1.2.3");
+        assert_eq!(alloc::format!("{p}"), "some-product 1.2.3");
     }
 
     #[test]

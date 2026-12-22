@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 const SEED: [u8; 32] = [7; 32];
 const OTHER: [u8; 32] = [9; 32];
-const PRODUCT: &[u8] = b"call-recorder";
+const PRODUCT: &[u8] = b"some-product";
 const MAX: u32 = 1 << 20;
 
 fn payload() -> Vec<u8> {
@@ -100,11 +100,11 @@ fn another_key_is_refused() {
 
 #[test]
 fn another_product_is_refused() {
-    let update = sign(b"call-recorder-2", 5, &payload(), &SEED);
+    let update = sign(b"some-product-2", 5, &payload(), &SEED);
     assert_eq!(check(&update, 4), Err(Error::Product));
     let update = sign(PRODUCT, 5, &payload(), &SEED);
     let keys = [public_key(&SEED)];
-    for product in [&b"call-recorde"[..], b"", b"call-recorder\0"] {
+    for product in [&b"some-produc"[..], b"", b"some-product\0"] {
         assert_eq!(
             Update::parse(header(&update), product, &keys, 4, MAX),
             Err(Error::Product),
