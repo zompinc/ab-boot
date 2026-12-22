@@ -41,6 +41,15 @@ jobs:
           pnpm install --frozen-lockfile
           sh .husky/pre-commit all
 
+      # A library below the applications built on it names none of them
+      # (AGENTS.md). The names in use, outside this file:
+      - name: No application names
+        run: |
+          if git grep -n -i -E 'call.?recorder|call-bridge|callrec' -- ':!.github/workflows/ci.yml'; then
+            echo "::error::an application is named above; describe the feature generically"
+            exit 1
+          fi
+
       # Each feature set, on the host and on bare metal.
       - name: Clippy
         run: |
